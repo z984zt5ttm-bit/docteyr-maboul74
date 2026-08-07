@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" id="brandLogo">🧪</div>
+        <div>
+          <strong id="brandName">Docteur Maboul 74</strong>
+          <small id="tagline">La qualité avant tout.</small>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <a class="ghost-btn" id="botButton" href="https://t.me/dcmaboul74bot" target="_blank" rel="noopener">🤖 Bot</a>
+        <button class="ghost-btn" id="adminButton">Admin</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="heroSection" class="hero editable" data-edit="setting:hero">
+        <span class="badge">🇨🇭 Qualité suisse</span>
+        <h1 id="heroTitle">DOCTEUR MABOUL 74</h1>
+        <p id="heroSubtitle">La qualité avant tout.</p>
+        <p class="delivery">🤝 <span id="deliveryMode">Remise en main propre</span></p>
+      </section>
+
+      <section id="dynamicHome"></section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Catégories</h2>
+          <button class="ghost-btn" id="clearFilterBtn">Tout voir</button>
+        </div>
+        <div id="categoryGrid" class="category-grid"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <div>
+            <h2 id="productHeading">Produits</h2>
+            <small id="productSubheading" class="muted"></small>
+          </div>
+          <input id="searchInput" class="search" placeholder="Rechercher…">
+        </div>
+        <div id="productGrid" class="product-grid"></div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav">
+      <button class="active" id="homeNav">🏠<span>Accueil</span></button>
+      <button id="catalogNav">🔎<span>Catalogue</span></button>
+      <button id="cartBtn">🛒<span>Panier <b id="cartCount">0</b></span></button>
+      <button id="navAdmin">⚙️<span>Admin</span></button>
+    </nav>
+  </div>
+
+  <dialog id="productDialog">
+    <div class="dialog-head">
+      <h3 id="productDialogTitle">Produit</h3>
+      <button class="icon-btn" data-close="productDialog">✕</button>
+    </div>
+    <div id="productDialogBody"></div>
+  </dialog>
+
+  <dialog id="cartDialog">
+    <div class="dialog-head">
+      <h3>Panier</h3>
+      <button class="icon-btn" data-close="cartDialog">✕</button>
+    </div>
+    <div id="cartBody"></div>
+  </dialog>
+
+  <dialog id="adminLoginDialog">
+    <div class="dialog-head">
+      <h3>Connexion Admin</h3>
+      <button class="icon-btn" data-close="adminLoginDialog">✕</button>
+    </div>
+    <label>PIN Admin
+      <input id="adminPin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••">
+    </label>
+    <button id="loginAdminBtn" class="primary-btn wide">Se connecter</button>
+    <p id="loginMessage" class="muted"></p>
+  </dialog>
+
+  <dialog id="adminDialog" class="admin-dialog">
+    <div class="dialog-head">
+      <div>
+        <h3>Admin Docteur Maboul 74</h3>
+        <small>Back-office mobile complet</small>
+      </div>
+      <button class="icon-btn" data-close="adminDialog">✕</button>
+    </div>
+
+    <div class="admin-toolbar">
+      <label class="switch-row">
+        <input id="editModeToggle" type="checkbox">
+        <span>✏️ Mode Édition</span>
+      </label>
+      <button id="previewBtn" class="ghost-btn">👁 Voir comme client</button>
+      <button id="refreshAdminBtn" class="ghost-btn">↻ Actualiser</button>
+      <button id="logoutBtn" class="ghost-btn">Déconnexion</button>
+    </div>
+
+    <div class="admin-tabs">
+      <button class="admin-tab active" data-tab="dashboard">Dashboard</button>
+      <button class="admin-tab" data-tab="orders">Commandes</button>
+      <button class="admin-tab" data-tab="products">Produits</button>
+      <button class="admin-tab" data-tab="categories">Catégories</button>
+      <button class="admin-tab" data-tab="home">Accueil</button>
+      <button class="admin-tab" data-tab="media">Médias</button>
+      <button class="admin-tab" data-tab="appearance">Apparence</button>
+      <button class="admin-tab" data-tab="settings">Paramètres</button>
+      <button class="admin-tab" data-tab="audit">Historique</button>
+    </div>
+
+    <div id="adminContent"></div>
+  </dialog>
+
+  <?!= include('AppJS'); ?>
+</body>
+</html>

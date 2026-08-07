@@ -1,0 +1,655 @@
+<script>
+const state = {
+  data:{settings:{},categories:[],products:[],homeBlocks:[]},
+  adminToken:'',
+  admin:null,
+  stats:null,
+  cart:[],
+  activeCategory:'',
+  editMode:false,
+  adminTab:'dashboard'
+};
+
+document.addEventListener('DOMContentLoaded',()=>{
+  bindStaticEvents();
+  loadPublic();
+});
+
+function gas(fn,...args){
+  return new Promise((resolve,reject)=>{
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(err=>reject(err))[fn](...args);
+  });
+}
+
+function bindStaticEvents(){
+  document.getElementById('adminButton').addEventListener('click',openAdminLogin);
+  document.getElementById('navAdmin').addEventListener('click',openAdminLogin);
+  document.getElementById('cartBtn').addEventListener('click',()=>{renderCart();document.getElementById('cartDialog').showModal();});
+  document.getElementById('searchInput').addEventListener('input',renderProducts);
+  document.getElementById('clearFilterBtn').addEventListener('click',()=>{state.activeCategory='';renderCategories();renderProducts();});
+  document.getElementById('catalogNav').addEventListener('click',()=>document.querySelector('.section:nth-of-type(2)')?.scrollIntoView({behavior:'smooth'}));
+  document.getElementById('homeNav').addEventListener('click',()=>window.scrollTo({top:0,behavior:'smooth'}));
+
+  document.getElementById('loginAdminBtn').addEventListener('click',loginAdmin);
+  document.getElementById('adminPin').addEventListener('keydown',e=>{if(e.key==='Enter')loginAdmin();});
+  document.getElementById('refreshAdminBtn').addEventListener('click',refreshAdmin);
+  document.getElementById('logoutBtn').addEventListener('click',logoutAdmin);
+  document.getElementById('editModeToggle').addEventListener('change',e=>setEditMode(e.target.checked));
+  document.getElementById('previewBtn').addEventListener('click',()=>{setEditMode(false);document.getElementById('adminDialog').close();window.scrollTo({top:0,behavior:'smooth'});});
+
+  document.querySelectorAll('[data-close]').forEach(btn=>{
+    btn.addEventListener('click',()=>document.getElementById(btn.dataset.close).close());
+  });
+
+  document.querySelectorAll('.admin-tab').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      state.adminTab=btn.dataset.tab;
+      document.querySelectorAll('.admin-tab').forEach(b=>b.classList.toggle('active',b===btn));
+      renderAdmin();
+    });
+  });
+
+  document.body.addEventListener('click',handleEditClick,true);
+}
+
+async function loadPublic(){
+  try{
+    state.data=await gas('getPublicAppData');
+    renderAll();
+  }catch(err){
+    toast('Erreur de chargement : '+messageOf(err));
+  }
+}
+
+function renderAll(){
+  const s=state.data.settings||{};
+  document.getElementById('brandName').textContent=s.brandName||'Docteur Maboul 74';
+  document.getElementById('tagline').textContent=s.tagline||'La qualité avant tout.';
+  document.getElementById('heroTitle').textContent=s.heroTitle||s.brandName||'DOCTEUR MABOUL 74';
+  document.getElementById('heroSubtitle').textContent=s.heroSubtitle||s.tagline||'La qualité avant tout.';
+  document.getElementById('deliveryMode').textContent=s.deliveryMode||'Remise en main propre';
+  if(s.themeAccent)document.documentElement.style.setProperty('--accent',s.themeAccent);
+  const botHandle=(s.telegramBot||'@dcmaboul74bot').replace(/^@/,'').trim();
+  const botButton=document.getElementById('botButton');
+  if(botButton&&botHandle) botButton.href='https://t.me/'+encodeURIComponent(botHandle);
+  renderDynamicHome();
+  renderCategories();
+  renderProducts();
+  updateCartCount();
+}
+
+function renderDynamicHome(){
+  const root=document.getElementById('dynamicHome');
+  const blocks=(state.data.homeBlocks||[]).filter(b=>b.id!=='home_hero');
+  root.innerHTML='';
+  blocks.forEach(b=>{
+    const el=document.createElement('section');
+    el.className='home-block editable';
+    el.dataset.edit='home:'+b.id;
+    let media='';
+    if(b.media?.type==='image')media=`<div class="home-block-media"><img src="${escAttr(b.media.url)}" alt=""></div>`;
+    if(b.media?.type==='video')media=`<div class="home-block-media"><video src="${escAttr(b.media.url)}" autoplay muted loop playsinline></video></div>`;
+    el.innerHTML=`${media}<div class="home-block-body"><h3>${esc(b.title||'')}</h3><p>${esc(b.subtitle||'')}</p>${b.buttonLabel?`<button class="secondary-btn" data-home-target="${escAttr(b.buttonTarget||'')}">${esc(b.buttonLabel)}</button>`:''}</div>`;
+    el.querySelector('[data-home-target]')?.addEventListener('click',e=>{
+      if(state.editMode)return;
+      const t=e.currentTarget.dataset.homeTarget;
+      if(t==='catalogue'){state.activeCategory='';renderCategories();renderProducts();document.getElementById('productGrid').scrollIntoView({behavior:'smooth'});}
+      else if(t){state.activeCategory=t;renderCategories();renderProducts();document.getElementById('productGrid').scrollIntoView({behavior:'smooth'});}
+    });
+    root.appendChild(el);
+  });
+}
+
+function renderCategories(){
+  const root=document.getElementById('categoryGrid');
+  root.innerHTML='';
+  (state.data.categories||[]).forEach(cat=>{
+    const b=document.createElement('button');
+    b.className='category-card editable'+(state.activeCategory===cat.id?' active':'');
+    b.dataset.edit='category:'+cat.id;
+    b.innerHTML=`<span class="emoji">${esc(cat.emoji||'')}</span><strong>${esc(cat.name)}</strong>${cat.subtitle?`<small>${esc(cat.subtitle)}</small>`:''}`;
+    b.addEventListener('click',e=>{
+      if(state.editMode)return;
+      state.activeCategory=state.activeCategory===cat.id?'':cat.id;
+      renderCategories();renderProducts();
+    });
+    root.appendChild(b);
+  });
+}
+
+function renderProducts(){
+  const root=document.getElementById('productGrid');
+  const q=(document.getElementById('searchInput').value||'').trim().toLowerCase();
+  const cat=state.data.categories.find(c=>c.id===state.activeCategory);
+  document.getElementById('productHeading').textContent=cat?cat.name:'Produits';
+  document.getElementById('productSubheading').textContent=cat?.subtitle||'';
+
+  let list=(state.data.products||[]).filter(p=>{
+    const byCat=!state.activeCategory || p.categoryId===state.activeCategory || (state.activeCategory==='cat_collections'&&truthy(p.collection));
+    const byQ=!q||(p.name+' '+(p.description||'')).toLowerCase().includes(q);
+    return byCat&&byQ;
+  });
+
+  root.innerHTML='';
+  if(!list.length){root.innerHTML='<p class="muted">Aucun produit pour le moment.</p>';return;}
+
+  list.forEach(p=>{
+    const card=document.createElement('article');
+    card.className='product-card editable';
+    card.dataset.edit='product:'+p.id;
+    let mediaHtml='<div class="product-media">🧪</div>';
+    if(p.mainMedia?.type==='image')mediaHtml=`<div class="product-media"><img src="${escAttr(p.mainMedia.url)}" alt=""></div>`;
+    if(p.mainMedia?.type==='video')mediaHtml=`<div class="product-media"><video src="${escAttr(p.mainMedia.url)}" muted playsinline></video></div>`;
+    const minPrice=(p.variants||[]).filter(v=>truthy(v.active)).length?Math.min(...p.variants.filter(v=>truthy(v.active)).map(v=>Number(v.priceChf||0))):null;
+    const flags=`<div class="flags">${truthy(p.featured)?'<span class="flag">⭐ Vedette</span>':''}${truthy(p.collection)?'<span class="flag">🏆 Collection</span>':''}</div>`;
+    mediaHtml=mediaHtml.replace('<div class="product-media">',`<div class="product-media">${flags}`);
+    card.innerHTML=`${mediaHtml}<div class="product-info"><h3>${esc(p.name)}</h3><p>${esc(p.description||'')}</p><div class="price"><strong>${minPrice!==null?'Dès '+money(minPrice):'Prix à venir'}</strong><button class="primary-btn">Voir</button></div></div>`;
+    card.querySelector('.primary-btn').addEventListener('click',e=>{e.stopPropagation();openProduct(p);});
+    root.appendChild(card);
+  });
+}
+
+function openProduct(p){
+  document.getElementById('productDialogTitle').textContent=p.name;
+  const body=document.getElementById('productDialogBody');
+  const variants=(p.variants||[]).filter(v=>truthy(v.active));
+  let media='';
+  if(p.mainMedia?.type==='image')media=`<div class="media-thumb" style="aspect-ratio:16/10;margin-bottom:12px"><img src="${escAttr(p.mainMedia.url)}" alt=""></div>`;
+  if(p.mainMedia?.type==='video')media=`<div class="media-thumb" style="aspect-ratio:16/10;margin-bottom:12px"><video src="${escAttr(p.mainMedia.url)}" controls playsinline></video></div>`;
+  body.innerHTML=`${media}<p>${esc(p.description||'')}</p><h4>Choisis ton format</h4><div class="variant-list">${variants.map(v=>`<button class="variant-option" data-variant="${escAttr(v.id)}"><span>${esc(v.label||((v.grams||'')+' g'))}</span><strong>${money(v.priceChf)}</strong></button>`).join('')||'<p class="muted">Aucun prix configuré.</p>'}</div>`;
+  body.querySelectorAll('[data-variant]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const v=variants.find(x=>x.id===btn.dataset.variant);
+      const existing=state.cart.find(i=>i.productId===p.id&&i.variantId===v.id);
+      if(existing)existing.qty+=1;
+      else state.cart.push({productId:p.id,productName:p.name,variantId:v.id,variantLabel:v.label||`${v.grams} g`,unitPriceChf:Number(v.priceChf),qty:1});
+      updateCartCount();toast('Ajouté au panier');document.getElementById('productDialog').close();
+    });
+  });
+  document.getElementById('productDialog').showModal();
+}
+
+function renderCart(){
+  const root=document.getElementById('cartBody');
+  if(!state.cart.length){root.innerHTML='<p class="muted">Votre panier est vide.</p>';return;}
+  const total=state.cart.reduce((s,i)=>s+i.unitPriceChf*i.qty,0);
+  root.innerHTML=state.cart.map((i,idx)=>`<div class="cart-row"><div><strong>${esc(i.productName)}</strong><div class="muted">${esc(i.variantLabel)}</div><div class="admin-actions"><button class="ghost-btn" data-dec="${idx}">−</button><strong>${i.qty}</strong><button class="ghost-btn" data-inc="${idx}">+</button></div></div><div><strong>${money(i.unitPriceChf*i.qty)}</strong><br><button class="danger-btn" data-remove="${idx}">Retirer</button></div></div>`).join('')+
+    `<h3>Total : ${money(total)}</h3>
+     <p class="muted">🤝 ${esc(state.data.settings?.meetingInfo||'Remise en main propre uniquement.')}</p>
+     <label>Nom<input id="orderName"></label>
+     <label>Téléphone<input id="orderPhone" inputmode="tel"></label>
+     <label>Lieu de rendez-vous / remise<input id="orderMeeting"></label>
+     <label>Note<textarea id="orderNote"></textarea></label>
+     <button id="sendOrderBtn" class="primary-btn wide">Envoyer la commande</button>`;
+
+  root.querySelectorAll('[data-remove]').forEach(b=>b.addEventListener('click',()=>{state.cart.splice(Number(b.dataset.remove),1);renderCart();updateCartCount();}));
+  root.querySelectorAll('[data-inc]').forEach(b=>b.addEventListener('click',()=>{state.cart[Number(b.dataset.inc)].qty++;renderCart();updateCartCount();}));
+  root.querySelectorAll('[data-dec]').forEach(b=>b.addEventListener('click',()=>{const i=state.cart[Number(b.dataset.dec)];i.qty=Math.max(1,i.qty-1);renderCart();updateCartCount();}));
+  document.getElementById('sendOrderBtn').addEventListener('click',sendOrder);
+}
+
+async function sendOrder(){
+  const btn=document.getElementById('sendOrderBtn');
+  btn.disabled=true;btn.textContent='Envoi…';
+  const payload={
+    customerName:document.getElementById('orderName').value.trim(),
+    phone:document.getElementById('orderPhone').value.trim(),
+    meetingPoint:document.getElementById('orderMeeting').value.trim(),
+    note:document.getElementById('orderNote').value.trim(),
+    items:state.cart
+  };
+  try{
+    const res=await gas('createOrder',payload);
+    state.cart=[];updateCartCount();document.getElementById('cartDialog').close();
+    toast((state.data.settings?.orderSuccessMessage||'Commande envoyée.')+' '+res.orderId);
+  }catch(err){toast('Erreur : '+messageOf(err));}
+  finally{btn.disabled=false;btn.textContent='Envoyer la commande';}
+}
+
+function updateCartCount(){
+  document.getElementById('cartCount').textContent=state.cart.reduce((s,i)=>s+i.qty,0);
+}
+
+/* ========== ADMIN ========== */
+
+function openAdminLogin(){
+  if(state.adminToken){
+    document.getElementById('adminDialog').showModal();
+    refreshAdmin();
+    return;
+  }
+  document.getElementById('adminLoginDialog').showModal();
+  setTimeout(()=>document.getElementById('adminPin').focus(),80);
+}
+
+async function loginAdmin(){
+  const pin=document.getElementById('adminPin').value;
+  document.getElementById('loginMessage').textContent='Connexion…';
+  try{
+    const res=await gas('loginAdmin',pin);
+    if(!res.ok){document.getElementById('loginMessage').textContent=res.message||'Erreur';return;}
+    state.adminToken=res.token;
+    document.getElementById('adminLoginDialog').close();
+    document.getElementById('adminPin').value='';
+    await refreshAdmin();
+    document.getElementById('adminDialog').showModal();
+  }catch(err){document.getElementById('loginMessage').textContent=messageOf(err);}
+}
+
+async function refreshAdmin(){
+  if(!state.adminToken)return;
+  try{
+    const [snapshot,stats]=await Promise.all([
+      gas('getAdminSnapshot',state.adminToken),
+      gas('getDashboardStats',state.adminToken)
+    ]);
+    state.admin=snapshot;state.stats=stats;
+    renderAdmin();
+  }catch(err){toast(messageOf(err));}
+}
+
+async function logoutAdmin(){
+  try{if(state.adminToken)await gas('logoutAdmin',state.adminToken);}catch(e){}
+  state.adminToken='';state.admin=null;state.stats=null;setEditMode(false);
+  document.getElementById('adminDialog').close();toast('Déconnecté');
+}
+
+function setEditMode(on){
+  state.editMode=!!on;
+  document.body.classList.toggle('edit-mode',state.editMode);
+  document.getElementById('editModeToggle').checked=state.editMode;
+  toast(state.editMode?'Mode Édition activé':'Mode Édition désactivé');
+}
+
+function handleEditClick(e){
+  if(!state.editMode||!state.adminToken)return;
+  const el=e.target.closest('.editable');
+  if(!el)return;
+  e.preventDefault();e.stopPropagation();
+  const [kind,...rest]=String(el.dataset.edit||'').split(':');
+  const id=rest.join(':');
+  if(kind==='product')openProductEditor(id);
+  if(kind==='category')openCategoryEditor(id);
+  if(kind==='setting')openHeroEditor();
+  if(kind==='home')openHomeBlockEditor(id);
+}
+
+function renderAdmin(){
+  if(!state.admin)return;
+  const root=document.getElementById('adminContent');
+  if(state.adminTab==='dashboard')root.innerHTML=dashboardHtml();
+  if(state.adminTab==='orders')root.innerHTML=ordersHtml();
+  if(state.adminTab==='products')root.innerHTML=productsHtml();
+  if(state.adminTab==='categories')root.innerHTML=categoriesHtml();
+  if(state.adminTab==='home')root.innerHTML=homeHtml();
+  if(state.adminTab==='media')root.innerHTML=mediaHtml();
+  if(state.adminTab==='appearance')root.innerHTML=appearanceHtml();
+  if(state.adminTab==='settings')root.innerHTML=settingsHtml();
+  if(state.adminTab==='audit')root.innerHTML=auditHtml();
+  bindAdminDynamic();
+}
+
+function dashboardHtml(){
+  const s=state.stats||{};
+  return `<div class="admin-grid">
+    <div class="admin-card"><h4>Nouvelles commandes</h4><div class="metric">${s.newOrders||0}</div><small class="muted">À traiter</small></div>
+    <div class="admin-card"><h4>Commandes aujourd’hui</h4><div class="metric">${s.todayOrders||0}</div><small class="muted">${money(s.todayRevenue||0)}</small></div>
+    <div class="admin-card"><h4>Chiffre d’affaires enregistré</h4><div class="metric">${money(s.totalRevenue||0)}</div><small class="muted">Hors commandes annulées</small></div>
+    <div class="admin-card"><h4>Produits</h4><div class="metric">${s.productCount||0}</div><small class="muted">Aucune gestion de stock</small></div>
+    <div class="admin-card"><h4>Médias</h4><div class="metric">${s.mediaCount||0}</div><small class="muted">Photos + vidéos Drive</small></div>
+    <div class="admin-card"><h4>Mode Édition</h4><p>Touche directement un produit, une catégorie, la bannière ou un bloc d’accueil.</p><button class="primary-btn" data-action="enable-edit">Activer</button></div>
+  </div>`;
+}
+
+function ordersHtml(){
+  const statuses=['Nouvelle','Confirmée','En préparation','Prête','Terminée','Annulée'];
+  return `<div>${(state.admin.orders||[]).map(o=>`
+    <div class="order-card">
+      <div class="order-head">
+        <div><strong>${esc(o.id)}</strong><div class="muted">${fmtDate(o.createdAt)} · ${esc(o.customerName)} · ${esc(o.phone)}</div></div>
+        <span class="status">${esc(o.status)}</span>
+      </div>
+      <p>${o.meetingPoint?`📍 ${esc(o.meetingPoint)}<br>`:''}${o.note?`📝 ${esc(o.note)}`:''}</p>
+      <div>${(o.items||[]).map(i=>`${i.qty}× ${esc(i.productName)} — ${esc(i.variantLabel)} — ${money(Number(i.unitPriceChf)*Number(i.qty))}`).join('<br>')}</div>
+      <h4>Total : ${money(o.totalChf)}</h4>
+      <div class="admin-actions">
+        <select data-order-status="${escAttr(o.id)}">${statuses.map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
+        <button class="danger-btn" data-delete-order="${escAttr(o.id)}">Supprimer</button>
+      </div>
+    </div>`).join('')||'<p class="muted">Aucune commande.</p>'}</div>`;
+}
+
+function productsHtml(){
+  return `<div class="admin-actions"><button class="primary-btn" data-action="new-product">+ Nouveau produit</button></div>
+  <div class="admin-grid" style="margin-top:10px">
+    ${(state.admin.products||[]).map(p=>`<div class="admin-card">
+      <h4>${esc(p.name)}</h4>
+      <div class="muted">${esc(categoryName(p.categoryId))} · ${truthy(p.visible)?'Visible':'Masqué'}</div>
+      <div style="margin-top:8px">${(p.variants||[]).map(v=>`${truthy(v.active)?'●':'○'} ${esc(v.label||v.grams+' g')} — ${money(v.priceChf)}`).join('<br>')||'Aucun grammage/prix'}</div>
+      <div class="admin-actions">
+        <button class="ghost-btn" data-edit-product="${p.id}">Modifier</button>
+        <button class="secondary-btn" data-duplicate-product="${p.id}">Dupliquer</button>
+        <button class="danger-btn" data-delete-product="${p.id}">Supprimer</button>
+      </div>
+    </div>`).join('')}
+  </div>`;
+}
+
+function categoriesHtml(){
+  return `<div class="admin-actions"><button class="primary-btn" data-action="new-category">+ Nouvelle catégorie</button></div>
+  <div class="admin-grid" style="margin-top:10px">${(state.admin.categories||[]).map(c=>`
+    <div class="admin-card"><h4>${esc(c.emoji||'')} ${esc(c.name)}</h4><div class="muted">${esc(c.subtitle||'')} · ordre ${Number(c.sort||0)} · ${truthy(c.visible)?'visible':'masquée'}</div>
+    <div class="admin-actions"><button class="ghost-btn" data-edit-category="${c.id}">Modifier</button><button class="danger-btn" data-delete-category="${c.id}">Supprimer</button></div></div>`).join('')}</div>`;
+}
+
+function homeHtml(){
+  return `<div class="admin-actions"><button class="primary-btn" data-action="new-home">+ Ajouter un bloc</button></div>
+  <div class="admin-grid" style="margin-top:10px">${(state.admin.homeBlocks||[]).map(b=>`
+    <div class="admin-card"><h4>${esc(b.title||'(sans titre)')}</h4><div class="muted">${esc(b.type)} · ordre ${Number(b.sort||0)} · ${truthy(b.visible)?'visible':'masqué'}</div><p>${esc(b.subtitle||'')}</p>
+    <div class="admin-actions"><button class="ghost-btn" data-edit-home="${b.id}">Modifier</button><button class="danger-btn" data-delete-home="${b.id}">Supprimer</button></div></div>`).join('')}</div>`;
+}
+
+function mediaHtml(){
+  return `<div class="admin-card">
+    <h4>Ajouter une photo ou vidéo</h4>
+    <p class="muted">Depuis la bibliothèque du téléphone. Limite pratique de cette version : environ 18 Mo par fichier.</p>
+    <input id="mediaInput" type="file" accept="image/*,video/*">
+    <button class="primary-btn" data-action="upload-media">Envoyer vers Google Drive</button>
+  </div>
+  <div class="admin-grid" style="margin-top:10px">
+    ${(state.admin.media||[]).map(m=>`<div class="admin-card">
+      <div class="media-thumb">${m.type==='video'?`<video src="${escAttr(m.url)}" controls playsinline></video>`:`<img src="${escAttr(m.url)}" alt="">`}</div>
+      <small>${esc(m.name)}</small><div class="muted">${esc(m.id)}</div>
+      <div class="admin-actions"><button class="danger-btn" data-delete-media="${m.id}">Supprimer</button></div>
+    </div>`).join('')}
+  </div>`;
+}
+
+function appearanceHtml(){
+  const s=adminSettings();
+  return `<div class="admin-card">
+    <h4>Identité visuelle</h4>
+    <label>Nom de la marque<input id="setBrandName" value="${escAttr(s.brandName||'')}"></label>
+    <label>Slogan<input id="setTagline" value="${escAttr(s.tagline||'')}"></label>
+    <label>Titre principal<input id="setHeroTitle" value="${escAttr(s.heroTitle||'')}"></label>
+    <label>Sous-titre principal<input id="setHeroSubtitle" value="${escAttr(s.heroSubtitle||'')}"></label>
+    <label>Couleur principale<input id="setAccent" type="color" value="${escAttr(s.themeAccent||'#39ff14')}"></label>
+    <button class="primary-btn" data-action="save-appearance">Enregistrer</button>
+  </div>`;
+}
+
+function settingsHtml(){
+  const s=adminSettings();
+  return `<div class="admin-grid">
+    <div class="admin-card"><h4>Remise en main propre</h4>
+      <label>Texte court<input id="setDeliveryMode" value="${escAttr(s.deliveryMode||'')}"></label>
+      <label>Informations détaillées<textarea id="setMeetingInfo">${esc(s.meetingInfo||'')}</textarea></label>
+    </div>
+    <div class="admin-card"><h4>Contact</h4>
+      <label>Téléphone<input id="setContactPhone" value="${escAttr(s.contactPhone||'')}"></label>
+      <label>WhatsApp<input id="setWhatsapp" value="${escAttr(s.whatsapp||'')}"></label>
+      <label>Instagram<input id="setInstagram" value="${escAttr(s.instagram||'')}"></label>
+      <label>Bot Telegram<input id="setTelegramBot" value="${escAttr(s.telegramBot||'@dcmaboul74bot')}"></label>
+    </div>
+    <div class="admin-card"><h4>Commande</h4>
+      <label>Message après commande<textarea id="setOrderSuccess">${esc(s.orderSuccessMessage||'')}</textarea></label>
+    </div>
+  </div>
+  <div class="admin-actions"><button class="primary-btn" data-action="save-settings">Enregistrer tous les paramètres</button></div>`;
+}
+
+function auditHtml(){
+  return `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Action</th><th>Type</th><th>ID</th><th>Détail</th></tr></thead><tbody>${(state.admin.audit||[]).map(a=>`<tr><td>${fmtDate(a.createdAt)}</td><td>${esc(a.action)}</td><td>${esc(a.entity)}</td><td>${esc(a.entityId)}</td><td>${esc(a.details)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function bindAdminDynamic(){
+  document.querySelectorAll('[data-edit-product]').forEach(b=>b.addEventListener('click',()=>openProductEditor(b.dataset.editProduct)));
+  document.querySelectorAll('[data-edit-category]').forEach(b=>b.addEventListener('click',()=>openCategoryEditor(b.dataset.editCategory)));
+  document.querySelectorAll('[data-edit-home]').forEach(b=>b.addEventListener('click',()=>openHomeBlockEditor(b.dataset.editHome)));
+
+  document.querySelectorAll('[data-delete-product]').forEach(b=>b.addEventListener('click',()=>deleteProduct(b.dataset.deleteProduct)));
+  document.querySelectorAll('[data-duplicate-product]').forEach(b=>b.addEventListener('click',()=>duplicateProduct(b.dataset.duplicateProduct)));
+  document.querySelectorAll('[data-delete-category]').forEach(b=>b.addEventListener('click',()=>deleteCategory(b.dataset.deleteCategory)));
+  document.querySelectorAll('[data-delete-home]').forEach(b=>b.addEventListener('click',()=>deleteHome(b.dataset.deleteHome)));
+  document.querySelectorAll('[data-delete-media]').forEach(b=>b.addEventListener('click',()=>deleteMedia(b.dataset.deleteMedia)));
+  document.querySelectorAll('[data-delete-order]').forEach(b=>b.addEventListener('click',()=>deleteOrder(b.dataset.deleteOrder)));
+  document.querySelectorAll('[data-order-status]').forEach(sel=>sel.addEventListener('change',()=>changeOrderStatus(sel.dataset.orderStatus,sel.value)));
+
+  document.querySelector('[data-action="new-product"]')?.addEventListener('click',()=>openProductEditor(''));
+  document.querySelector('[data-action="new-category"]')?.addEventListener('click',()=>openCategoryEditor(''));
+  document.querySelector('[data-action="new-home"]')?.addEventListener('click',()=>openHomeBlockEditor(''));
+  document.querySelector('[data-action="upload-media"]')?.addEventListener('click',uploadMedia);
+  document.querySelector('[data-action="save-appearance"]')?.addEventListener('click',saveAppearance);
+  document.querySelector('[data-action="save-settings"]')?.addEventListener('click',saveSettings);
+  document.querySelector('[data-action="enable-edit"]')?.addEventListener('click',()=>{setEditMode(true);document.getElementById('adminDialog').close();});
+}
+
+function openProductEditor(id){
+  if(!state.admin)return;
+  const p=state.admin.products.find(x=>x.id===id)||{
+    id:'',name:'',categoryId:state.admin.categories[0]?.id||'',description:'',visible:true,featured:false,collection:false,mainMediaId:'',sort:0,variants:[]
+  };
+  const wrap=makeDialog();
+  wrap.innerHTML=`<div class="dialog-head"><h3>${id?'Modifier':'Nouveau'} produit</h3><button class="icon-btn" data-x>✕</button></div>
+    <label>Nom<input id="peName" value="${escAttr(p.name)}"></label>
+    <div class="editor-row">
+      <label>Catégorie<select id="peCategory">${state.admin.categories.map(c=>`<option value="${escAttr(c.id)}" ${c.id===p.categoryId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <label>Ordre<input id="peSort" type="number" value="${escAttr(p.sort||0)}"></label>
+    </div>
+    <label>Description<textarea id="peDesc">${esc(p.description||'')}</textarea></label>
+    <label>Photo / vidéo principale<select id="peMedia"><option value="">Aucun média</option>${state.admin.media.map(m=>`<option value="${escAttr(m.id)}" ${m.id===p.mainMediaId?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>
+    <div class="editor-row">
+      <label class="inline-check"><input id="peVisible" type="checkbox" ${truthy(p.visible)?'checked':''}> Visible</label>
+      <label class="inline-check"><input id="peFeatured" type="checkbox" ${truthy(p.featured)?'checked':''}> Produit vedette</label>
+    </div>
+    <label class="inline-check"><input id="peCollection" type="checkbox" ${truthy(p.collection)?'checked':''}> Ajouter à Collections = meilleurs produits</label>
+    <hr><h4>Grammages & prix</h4>
+    <div id="variantEditor"></div>
+    <button class="secondary-btn" id="addVariantBtn">+ Ajouter un grammage / prix</button>
+    <div class="admin-actions"><button class="primary-btn" id="saveProductBtn">Enregistrer</button></div>`;
+
+  document.body.appendChild(wrap);
+  wrap.querySelector('[data-x]').addEventListener('click',()=>closeAndRemove(wrap));
+
+  const draft={...p,variants:(p.variants||[]).map(v=>({...v}))};
+  const renderVariants=()=>{
+    const root=wrap.querySelector('#variantEditor');
+    root.innerHTML=(draft.variants||[]).map((v,i)=>`<div class="admin-card" data-vi="${i}">
+      <div class="editor-row">
+        <label>Grammage<input data-f="grams" inputmode="decimal" value="${escAttr(v.grams||'')}"></label>
+        <label>Libellé<input data-f="label" value="${escAttr(v.label||'')}"></label>
+      </div>
+      <div class="editor-row">
+        <label>Prix CHF<input data-f="priceChf" inputmode="decimal" value="${escAttr(v.priceChf||'')}"></label>
+        <label>Ordre<input data-f="sort" type="number" value="${escAttr(v.sort||i+1)}"></label>
+      </div>
+      <label class="inline-check"><input data-f="active" type="checkbox" ${truthy(v.active)?'checked':''}> Variante active</label>
+      <button class="danger-btn" data-rm="${i}">Supprimer cette variante</button>
+    </div>`).join('');
+    root.querySelectorAll('[data-rm]').forEach(b=>b.addEventListener('click',()=>{draft.variants.splice(Number(b.dataset.rm),1);renderVariants();}));
+  };
+  renderVariants();
+  wrap.querySelector('#addVariantBtn').addEventListener('click',()=>{draft.variants.push({id:'',grams:'',label:'',priceChf:'',sort:draft.variants.length+1,active:true});renderVariants();});
+
+  wrap.querySelector('#saveProductBtn').addEventListener('click',async()=>{
+    const rows=[...wrap.querySelectorAll('[data-vi]')];
+    const variants=rows.map((row,i)=>({
+      id:draft.variants[i]?.id||'',
+      grams:row.querySelector('[data-f="grams"]').value.trim(),
+      label:row.querySelector('[data-f="label"]').value.trim(),
+      priceChf:Number(String(row.querySelector('[data-f="priceChf"]').value).replace(',','.'))||0,
+      sort:Number(row.querySelector('[data-f="sort"]').value||i+1),
+      active:row.querySelector('[data-f="active"]').checked
+    }));
+
+    const payload={
+      ...p,
+      id:p.id||'',
+      name:wrap.querySelector('#peName').value.trim(),
+      categoryId:wrap.querySelector('#peCategory').value,
+      sort:Number(wrap.querySelector('#peSort').value||0),
+      description:wrap.querySelector('#peDesc').value.trim(),
+      mainMediaId:wrap.querySelector('#peMedia').value,
+      visible:wrap.querySelector('#peVisible').checked,
+      featured:wrap.querySelector('#peFeatured').checked,
+      collection:wrap.querySelector('#peCollection').checked,
+      variants
+    };
+
+    try{
+      await gas('saveProduct',state.adminToken,payload);
+      closeAndRemove(wrap);await refreshAdmin();await loadPublic();toast('Produit enregistré');
+    }catch(err){toast(messageOf(err));}
+  });
+
+  wrap.showModal();
+}
+
+function openCategoryEditor(id){
+  if(!state.admin)return;
+  const c=state.admin.categories.find(x=>x.id===id)||{id:'',name:'',emoji:'',subtitle:'',sort:state.admin.categories.length+1,visible:true};
+  const wrap=makeDialog();
+  wrap.innerHTML=`<div class="dialog-head"><h3>${id?'Modifier':'Nouvelle'} catégorie</h3><button class="icon-btn" data-x>✕</button></div>
+    <label>Nom<input id="ceName" value="${escAttr(c.name)}"></label>
+    <label>Emoji<input id="ceEmoji" value="${escAttr(c.emoji||'')}"></label>
+    <label>Sous-titre<input id="ceSubtitle" value="${escAttr(c.subtitle||'')}"></label>
+    <label>Ordre<input id="ceSort" type="number" value="${escAttr(c.sort||0)}"></label>
+    <label class="inline-check"><input id="ceVisible" type="checkbox" ${truthy(c.visible)?'checked':''}> Visible</label>
+    <button id="saveCategoryBtn" class="primary-btn wide">Enregistrer</button>`;
+  document.body.appendChild(wrap);wrap.querySelector('[data-x]').addEventListener('click',()=>closeAndRemove(wrap));
+  wrap.querySelector('#saveCategoryBtn').addEventListener('click',async()=>{
+    const payload={...c,name:wrap.querySelector('#ceName').value.trim(),emoji:wrap.querySelector('#ceEmoji').value.trim(),subtitle:wrap.querySelector('#ceSubtitle').value.trim(),sort:Number(wrap.querySelector('#ceSort').value||0),visible:wrap.querySelector('#ceVisible').checked};
+    try{await gas('saveCategory',state.adminToken,payload);closeAndRemove(wrap);await refreshAdmin();await loadPublic();toast('Catégorie enregistrée');}catch(err){toast(messageOf(err));}
+  });
+  wrap.showModal();
+}
+
+function openHomeBlockEditor(id){
+  if(!state.admin)return;
+  const b=state.admin.homeBlocks.find(x=>x.id===id)||{id:'',type:'banner',title:'',subtitle:'',mediaId:'',buttonLabel:'',buttonTarget:'',sort:state.admin.homeBlocks.length+1,visible:true};
+  const wrap=makeDialog();
+  wrap.innerHTML=`<div class="dialog-head"><h3>${id?'Modifier':'Nouveau'} bloc d’accueil</h3><button class="icon-btn" data-x>✕</button></div>
+    <div class="editor-row">
+      <label>Type<select id="hbType"><option value="banner" ${b.type==='banner'?'selected':''}>Bannière</option><option value="collection" ${b.type==='collection'?'selected':''}>Collection</option><option value="info" ${b.type==='info'?'selected':''}>Information</option></select></label>
+      <label>Ordre<input id="hbSort" type="number" value="${escAttr(b.sort||0)}"></label>
+    </div>
+    <label>Titre<input id="hbTitle" value="${escAttr(b.title||'')}"></label>
+    <label>Sous-titre<textarea id="hbSubtitle">${esc(b.subtitle||'')}</textarea></label>
+    <label>Média<select id="hbMedia"><option value="">Aucun média</option>${state.admin.media.map(m=>`<option value="${escAttr(m.id)}" ${m.id===b.mediaId?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>
+    <div class="editor-row"><label>Texte du bouton<input id="hbButtonLabel" value="${escAttr(b.buttonLabel||'')}"></label><label>Cible<select id="hbTarget"><option value="">Aucune</option><option value="catalogue" ${b.buttonTarget==='catalogue'?'selected':''}>Catalogue</option>${state.admin.categories.map(c=>`<option value="${escAttr(c.id)}" ${b.buttonTarget===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label></div>
+    <label class="inline-check"><input id="hbVisible" type="checkbox" ${truthy(b.visible)?'checked':''}> Visible</label>
+    <button id="saveHomeBtn" class="primary-btn wide">Enregistrer</button>`;
+  document.body.appendChild(wrap);wrap.querySelector('[data-x]').addEventListener('click',()=>closeAndRemove(wrap));
+  wrap.querySelector('#saveHomeBtn').addEventListener('click',async()=>{
+    const payload={...b,type:wrap.querySelector('#hbType').value,title:wrap.querySelector('#hbTitle').value.trim(),subtitle:wrap.querySelector('#hbSubtitle').value.trim(),mediaId:wrap.querySelector('#hbMedia').value,buttonLabel:wrap.querySelector('#hbButtonLabel').value.trim(),buttonTarget:wrap.querySelector('#hbTarget').value,sort:Number(wrap.querySelector('#hbSort').value||0),visible:wrap.querySelector('#hbVisible').checked};
+    try{await gas('saveHomeBlock',state.adminToken,payload);closeAndRemove(wrap);await refreshAdmin();await loadPublic();toast('Bloc d’accueil enregistré');}catch(err){toast(messageOf(err));}
+  });
+  wrap.showModal();
+}
+
+function openHeroEditor(){
+  const s=adminSettings();
+  const wrap=makeDialog();
+  wrap.innerHTML=`<div class="dialog-head"><h3>Modifier la bannière principale</h3><button class="icon-btn" data-x>✕</button></div>
+    <label>Titre<input id="heTitle" value="${escAttr(s.heroTitle||'')}"></label>
+    <label>Sous-titre<input id="heSubtitle" value="${escAttr(s.heroSubtitle||'')}"></label>
+    <label>Texte livraison<input id="heDelivery" value="${escAttr(s.deliveryMode||'')}"></label>
+    <button id="saveHeroBtn" class="primary-btn wide">Enregistrer</button>`;
+  document.body.appendChild(wrap);wrap.querySelector('[data-x]').addEventListener('click',()=>closeAndRemove(wrap));
+  wrap.querySelector('#saveHeroBtn').addEventListener('click',async()=>{
+    try{
+      await gas('saveSettings',state.adminToken,[
+        {key:'heroTitle',value:wrap.querySelector('#heTitle').value.trim()},
+        {key:'heroSubtitle',value:wrap.querySelector('#heSubtitle').value.trim()},
+        {key:'deliveryMode',value:wrap.querySelector('#heDelivery').value.trim()}
+      ]);
+      closeAndRemove(wrap);await refreshAdmin();await loadPublic();toast('Bannière mise à jour');
+    }catch(err){toast(messageOf(err));}
+  });
+  wrap.showModal();
+}
+
+async function duplicateProduct(id){
+  try{await gas('duplicateProduct',state.adminToken,id);await refreshAdmin();await loadPublic();toast('Produit dupliqué');}catch(err){toast(messageOf(err));}
+}
+async function deleteProduct(id){
+  if(!confirm('Supprimer définitivement ce produit et ses grammages/prix ?'))return;
+  try{await gas('deleteProduct',state.adminToken,id);await refreshAdmin();await loadPublic();toast('Produit supprimé');}catch(err){toast(messageOf(err));}
+}
+async function deleteCategory(id){
+  if(!confirm('Supprimer cette catégorie ?'))return;
+  try{await gas('deleteCategory',state.adminToken,id);await refreshAdmin();await loadPublic();toast('Catégorie supprimée');}catch(err){toast(messageOf(err));}
+}
+async function deleteHome(id){
+  if(!confirm('Supprimer ce bloc d’accueil ?'))return;
+  try{await gas('deleteHomeBlock',state.adminToken,id);await refreshAdmin();await loadPublic();toast('Bloc supprimé');}catch(err){toast(messageOf(err));}
+}
+async function deleteMedia(id){
+  if(!confirm('Supprimer ce média de Google Drive ?'))return;
+  try{await gas('deleteMedia',state.adminToken,id);await refreshAdmin();toast('Média supprimé');}catch(err){toast(messageOf(err));}
+}
+async function deleteOrder(id){
+  if(!confirm('Supprimer définitivement cette commande ?'))return;
+  try{await gas('deleteOrder',state.adminToken,id);await refreshAdmin();toast('Commande supprimée');}catch(err){toast(messageOf(err));}
+}
+async function changeOrderStatus(id,status){
+  try{await gas('updateOrderStatus',state.adminToken,id,status);await refreshAdmin();toast('Statut mis à jour');}catch(err){toast(messageOf(err));}
+}
+
+async function uploadMedia(){
+  const input=document.getElementById('mediaInput');
+  const file=input?.files?.[0];
+  if(!file){toast('Choisis une photo ou une vidéo');return;}
+  if(file.size>18*1024*1024){toast('Fichier trop volumineux pour cet upload direct.');return;}
+  toast('Envoi en cours…');
+  const base64=await fileToBase64(file);
+  try{await gas('uploadMedia',state.adminToken,{name:file.name,mimeType:file.type,base64});await refreshAdmin();toast('Média ajouté');}catch(err){toast(messageOf(err));}
+}
+
+async function saveAppearance(){
+  try{
+    await gas('saveSettings',state.adminToken,[
+      {key:'brandName',value:document.getElementById('setBrandName').value.trim()},
+      {key:'tagline',value:document.getElementById('setTagline').value.trim()},
+      {key:'heroTitle',value:document.getElementById('setHeroTitle').value.trim()},
+      {key:'heroSubtitle',value:document.getElementById('setHeroSubtitle').value.trim()},
+      {key:'themeAccent',value:document.getElementById('setAccent').value}
+    ]);
+    await refreshAdmin();await loadPublic();toast('Apparence enregistrée');
+  }catch(err){toast(messageOf(err));}
+}
+
+async function saveSettings(){
+  try{
+    await gas('saveSettings',state.adminToken,[
+      {key:'deliveryMode',value:document.getElementById('setDeliveryMode').value.trim()},
+      {key:'meetingInfo',value:document.getElementById('setMeetingInfo').value.trim()},
+      {key:'contactPhone',value:document.getElementById('setContactPhone').value.trim()},
+      {key:'whatsapp',value:document.getElementById('setWhatsapp').value.trim()},
+      {key:'instagram',value:document.getElementById('setInstagram').value.trim()},
+      {key:'telegramBot',value:document.getElementById('setTelegramBot').value.trim()},
+      {key:'orderSuccessMessage',value:document.getElementById('setOrderSuccess').value.trim()}
+    ]);
+    await refreshAdmin();await loadPublic();toast('Paramètres enregistrés');
+  }catch(err){toast(messageOf(err));}
+}
+
+/* ========== HELPERS ========== */
+
+function adminSettings(){
+  const s={};(state.admin?.settings||[]).forEach(x=>s[x.key]=x.value);return s;
+}
+function categoryName(id){return state.admin?.categories?.find(c=>c.id===id)?.name||id||'Sans catégorie';}
+function makeDialog(){const d=document.createElement('dialog');d.className='editor-dialog';return d;}
+function closeAndRemove(d){try{d.close();}catch(e){}d.remove();}
+function fileToBase64(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(file);});}
+function fmtDate(v){try{return new Intl.DateTimeFormat('fr-CH',{dateStyle:'short',timeStyle:'short'}).format(new Date(v));}catch(e){return String(v||'');}}
+function money(v){return Number(v||0).toFixed(2).replace('.',',')+' CHF';}
+function truthy(v){return v===true||String(v).toLowerCase()==='true'||String(v)==='1';}
+function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));}
+function escAttr(s){return esc(s);}
+function messageOf(err){return err?.message||String(err||'Erreur');}
+function toast(msg){const el=document.createElement('div');el.className='toast';el.textContent=msg;document.body.appendChild(el);setTimeout(()=>el.remove(),3000);}
+</script>
